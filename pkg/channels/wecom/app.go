@@ -681,7 +681,7 @@ func (c *WeComAppChannel) refreshAccessToken() error {
 	apiURL := fmt.Sprintf("%s/cgi-bin/gettoken?corpid=%s&corpsecret=%s",
 		wecomAPIBase, url.QueryEscape(c.config.CorpID), url.QueryEscape(c.config.CorpSecret))
 
-	resp, err := http.Get(apiURL)
+	resp, err := c.client.Get(apiURL)
 	if err != nil {
 		return fmt.Errorf("failed to request access token: %w", err)
 	}
