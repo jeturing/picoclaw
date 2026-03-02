@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -526,18 +527,83 @@ type WebFetchTool struct {
 	fetchLimitBytes int64
 }
 
-func NewWebFetchTool(maxChars int, fetchLimitBytes int64) (*WebFetchTool, error) {
-	// createHTTPClient cannot fail with an empty proxy string.
-	return NewWebFetchToolWithProxy(maxChars, "", fetchLimitBytes)
+// ssrfSafeDialContext returns a DialContext that resolves hostnames and blocks
+// connections to private/internal IP addresses, preventing SSRF attacks.
+// It pins the connection to the first resolved IP to defend against DNS rebinding.
+func ssrfSafeDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+
+		addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+
+		var firstSafe string
+		for _, rawAddr := range addrs {
+			ip := net.ParseIP(rawAddr)
+			if ip == nil {
+				// Unparseable address: treat as unsafe and skip.
+				continue
+			}
+			// Normalise IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1) to
+			// their IPv4 representation so the checks below work correctly.
+			if ip4 := ip.To4(); ip4 != nil {
+				ip = ip4
+			}
+			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+				ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+				return nil, fmt.Errorf("connection to private/internal IP address blocked")
+			}
+			if firstSafe == "" {
+				firstSafe = rawAddr
+			}
+		}
+
+		if firstSafe == "" {
+			// No safe address resolved (all blocked or all unparseable).
+			return nil, fmt.Errorf("connection to private/internal IP address blocked")
+		}
+
+		// Connect directly to the first safe resolved IP to prevent DNS rebinding.
+		return dialer.DialContext(ctx, network, net.JoinHostPort(firstSafe, port))
+	}
 }
 
+// NewWebFetchTool creates a WebFetchTool with SSRF protection enabled.
+func NewWebFetchTool(maxChars int, fetchLimitBytes int64) (*WebFetchTool, error) {
+	return newWebFetchTool(maxChars, "", fetchLimitBytes, true)
+}
+
+// NewWebFetchToolWithProxy creates a WebFetchTool with a proxy and SSRF protection enabled.
 func NewWebFetchToolWithProxy(maxChars int, proxy string, fetchLimitBytes int64) (*WebFetchTool, error) {
+	return newWebFetchTool(maxChars, proxy, fetchLimitBytes, true)
+}
+
+// newWebFetchToolUnsafe creates a WebFetchTool without SSRF protection; for testing only.
+func newWebFetchToolUnsafe(maxChars int, fetchLimitBytes int64) (*WebFetchTool, error) {
+	return newWebFetchTool(maxChars, "", fetchLimitBytes, false)
+}
+
+func newWebFetchTool(maxChars int, proxy string, fetchLimitBytes int64, ssrfProtect bool) (*WebFetchTool, error) {
 	if maxChars <= 0 {
 		maxChars = defaultMaxChars
 	}
 	client, err := createHTTPClient(proxy, fetchTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP client for web fetch: %w", err)
+	}
+	if ssrfProtect {
+		transport := client.Transport.(*http.Transport).Clone()
+		transport.DialContext = ssrfSafeDialContext()
+		client.Transport = transport
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
