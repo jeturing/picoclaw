@@ -546,22 +546,34 @@ func ssrfSafeDialContext() func(ctx context.Context, network, addr string) (net.
 			return nil, err
 		}
 
+		var firstSafe string
 		for _, rawAddr := range addrs {
 			ip := net.ParseIP(rawAddr)
 			if ip == nil {
+				// Unparseable address: treat as unsafe and skip.
 				continue
+			}
+			// Normalise IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1) to
+			// their IPv4 representation so the checks below work correctly.
+			if ip4 := ip.To4(); ip4 != nil {
+				ip = ip4
 			}
 			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 				ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
 				return nil, fmt.Errorf("connection to private/internal IP address blocked")
 			}
+			if firstSafe == "" {
+				firstSafe = rawAddr
+			}
 		}
 
-		// Connect directly to the first resolved IP to prevent DNS rebinding.
-		if len(addrs) > 0 {
-			return dialer.DialContext(ctx, network, net.JoinHostPort(addrs[0], port))
+		if firstSafe == "" {
+			// No safe address resolved (all blocked or all unparseable).
+			return nil, fmt.Errorf("connection to private/internal IP address blocked")
 		}
-		return dialer.DialContext(ctx, network, addr)
+
+		// Connect directly to the first safe resolved IP to prevent DNS rebinding.
+		return dialer.DialContext(ctx, network, net.JoinHostPort(firstSafe, port))
 	}
 }
 

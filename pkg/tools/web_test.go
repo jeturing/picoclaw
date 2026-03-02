@@ -684,26 +684,26 @@ func TestWebTool_TavilySearch_Success(t *testing.T) {
 
 // TestWebFetchTool_SSRF verifies that SSRF protection blocks requests to private/internal IP addresses.
 func TestWebFetchTool_SSRF(t *testing.T) {
-tool, err := NewWebFetchTool(50000, testFetchLimit)
-if err != nil {
-t.Fatalf("Failed to create web fetch tool: %v", err)
-}
+	tool, err := NewWebFetchTool(50000, testFetchLimit)
+	if err != nil {
+		t.Fatalf("Failed to create web fetch tool: %v", err)
+	}
 
-ctx := context.Background()
+	ctx := context.Background()
 
-ssrfURLs := []string{
-"http://127.0.0.1/",
-"http://localhost/",
-"http://169.254.169.254/latest/meta-data/",
-"http://10.0.0.1/",
-"http://192.168.1.1/",
-"http://172.16.0.1/",
-}
+	ssrfURLs := []string{
+		"http://127.0.0.1/",
+		"http://localhost/",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.1/",
+		"http://192.168.1.1/",
+		"http://172.16.0.1/",
+	}
 
-for _, u := range ssrfURLs {
-result := tool.Execute(ctx, map[string]any{"url": u})
-if !result.IsError {
-t.Errorf("Expected SSRF protection to block %s, but got success", u)
-}
-}
+	for _, u := range ssrfURLs {
+		result := tool.Execute(ctx, map[string]any{"url": u})
+		if !result.IsError {
+			t.Errorf("Expected SSRF protection to block %s, but got success", u)
+		}
+	}
 }
